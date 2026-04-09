@@ -12,10 +12,12 @@ class SQLTester:
     then evaluates candidate programs using SQL queries.
     """
     def __init__(self, settings):
+        print("DEBUG: SQLTester.__init__ called")
         self.settings = settings
-        self.db_path = os.path.join(settings.kbpath, 'kb.duckdb')
+        self.db_path = os.path.join(settings.path, 'kb.duckdb')
+        print(f"DEBUG: db_path = {os.path.abspath(self.db_path)}")
         self.conn = duckdb.connect(self.db_path)
-
+        print("DEBUG: DuckDB connection established")
         # Load data into tables
         self._load_data()
         self.num_pos = self._count_pos()
@@ -103,26 +105,24 @@ class SQLTester:
         return self.conn.execute("SELECT COUNT(*) FROM neg_ex").fetchone()[0]
 
     def test_prog(self, prog):
-        """
-        Evaluate a program (set of rules) on positive examples.
-        Returns: (pos_covered_bitarray, inconsistent_flag)
-        """
         if not (self.settings.recursion_enabled or self.settings.pi_enabled):
             sql = self._program_to_sql(prog)
             if sql is None:
-                # Empty program covers nothing
                 pos_bits = bitarray(self.num_pos)
                 pos_bits.setall(0)
                 return frozenbitarray(pos_bits), False
 
+            print("DEBUG SQL:", sql)
             head_args = [f'arg{i}' for i in range(len(self.settings.head_literal.arguments))]
-            join_cond = ' AND '.join(f"pos_ex.arg{i} = prog.arg{i}" for i in range(len(head_args)))
-            query = f"""
+            join_cond_pos = ' AND '.join(f"pos_ex.arg{i} = prog.arg{i}" for i in range(len(head_args)))
+            join_cond_neg = ' AND '.join(f"neg_ex.arg{i} = prog.arg{i}" for i in range(len(head_args)))
+
+            query_pos = f"""
                 SELECT DISTINCT pos_ex.id
                 FROM pos_ex
-                INNER JOIN ({sql}) AS prog ON {join_cond}
+                INNER JOIN ({sql}) AS prog ON {join_cond_pos}
             """
-            covered_ids = [row[0] for row in self.conn.execute(query).fetchall()]
+            covered_ids = [row[0] for row in self.conn.execute(query_pos).fetchall()]
 
             pos_bits = bitarray(self.num_pos)
             pos_bits.setall(0)
@@ -130,22 +130,19 @@ class SQLTester:
                 pos_bits[idx] = 1
             pos_covered = frozenbitarray(pos_bits)
 
-            # Check inconsistency: does it cover any negative?
             inconsistent = False
             if self.num_neg > 0:
-                neg_query = f"""
+                query_neg = f"""
                     SELECT 1
                     FROM neg_ex
-                    INNER JOIN ({sql}) AS prog ON {join_cond}
+                    INNER JOIN ({sql}) AS prog ON {join_cond_neg}
                     LIMIT 1
                 """
-                inconsistent = self.conn.execute(neg_query).fetchone() is not None
+                inconsistent = self.conn.execute(query_neg).fetchone() is not None
 
             self.cached_pos_covered[hash(prog)] = pos_covered
             return pos_covered, inconsistent
         else:
-            # Recursion/PI not implemented in this benchmark version.
-            # For a fair comparison, you may fall back to Prolog here.
             raise NotImplementedError("SQL tester does not support recursion/PI")
 
     def test_prog_noisy(self, prog, prog_size):
@@ -240,45 +237,68 @@ class SQLTester:
         pass  # No cache to clear
 
     def _program_to_sql(self, prog):
-        """Translate a set of rules to a single SQL query (UNION of subqueries)."""
+        """
+        Translate a Popper program into a SQL query using proper JOIN ... ON syntax.
+        """
         if not prog:
             return None
+
         head_pred = self.settings.head_literal.predicate
-        head_vars = [f'V{i}' for i in self.settings.head_literal.arguments]
+        head_arity = len(self.settings.head_literal.arguments)
         subqueries = []
+
         for rule in prog:
             head, body = rule
             if head.predicate != head_pred:
                 continue
+
+            # Convert frozenset to list for ordered processing
+            body_list = list(body)
+            if not body_list:
+                continue  # no body literals, rule cannot be satisfied (no facts in Popper)
+
             tables = []
-            joins = []
-            var_map = {}
-            for lit in body:
+            join_clauses = []
+            var_to_col = {}
+
+            # First literal
+            first_lit = body_list[0]
+            first_pred = first_lit.predicate
+            tables.append(f"{first_pred} AS t0")
+            for i, var in enumerate(first_lit.arguments):
+                var_to_col[var] = f"t0.arg{i}"
+
+            # Subsequent literals
+            for idx, lit in enumerate(body_list[1:], start=1):
                 pred = lit.predicate
-                arity = len(lit.arguments)
-                alias = f"t{len(tables)}"
-                tables.append(f"{pred} AS {alias}")
-                for i, arg in enumerate(lit.arguments):
-                    col = f"{alias}.arg{i}"
-                    if arg in var_map:
-                        prev_tbl, prev_col = var_map[arg]
-                        joins.append(f"{prev_tbl}.{prev_col} = {col}")
+                alias = f"t{idx}"
+                on_conditions = []
+                for i, var in enumerate(lit.arguments):
+                    if var in var_to_col:
+                        on_conditions.append(f"{var_to_col[var]} = {alias}.arg{i}")
                     else:
-                        var_map[arg] = (alias, f"arg{i}")
-            proj = []
-            for var in head_vars:
-                if var in var_map:
-                    tbl, col = var_map[var]
-                    proj.append(f"{tbl}.{col} AS {var}")
+                        var_to_col[var] = f"{alias}.arg{i}"
+                if on_conditions:
+                    join_clauses.append(f"JOIN {pred} AS {alias} ON " + " AND ".join(on_conditions))
                 else:
-                    return None  # unbound variable in head
+                    join_clauses.append(f"CROSS JOIN {pred} AS {alias}")
+
+            # Build FROM clause
             from_clause = tables[0]
-            if len(tables) > 1:
-                from_clause += " " + " ".join(f"JOIN {t}" for t in tables[1:])
-            if joins:
-                from_clause += " ON " + " AND ".join(joins)
-            subquery = f"SELECT DISTINCT {', '.join(proj)} FROM {from_clause}"
+            if join_clauses:
+                from_clause += " " + " ".join(join_clauses)
+
+            # Project head variables
+            proj_cols = []
+            for var in range(head_arity):
+                if var not in var_to_col:
+                    # Head variable unbound → rule invalid for SQL
+                    return None
+                proj_cols.append(f"{var_to_col[var]} AS arg{var}")
+
+            subquery = f"SELECT DISTINCT {', '.join(proj_cols)} FROM {from_clause}"
             subqueries.append(subquery)
+
         if not subqueries:
             return None
         if len(subqueries) == 1:

@@ -252,6 +252,7 @@ class Settings:
             anytime_solver = args.anytime_solver
             anytime_timeout = args.anytime_timeout
             self.use_sql = args.sql
+            print(f"DEBUG: Settings.use_sql = {self.use_sql}")   # <-- ADD THIS
         else:
             if kbpath:
                 self.bk_file, self.ex_file, self.bias_file = load_kbpath(kbpath)
@@ -305,7 +306,7 @@ class Settings:
         self.no_bias = no_bias
         self.order_space = order_space
         self.noisy = noisy
-        self.use_sql = False
+        # self.use_sql = False
 
         if noisy:
             self.batch_size = 20000
@@ -490,6 +491,9 @@ class Settings:
         self.logger.debug(f'Max body: {self.max_body}')
 
         self.single_solve = not (self.recursion_enabled or self.pi_enabled)
+        # Preserve use_sql flag that might have been overwritten
+        self.use_sql = getattr(self, 'use_sql', False)
+        print(f"DEBUG: Final Settings.use_sql = {self.use_sql}")
 
     def print_incomplete_solution2(self, prog, tp, fn, tn, fp, size):
         self.logger.info('*'*20)

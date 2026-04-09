@@ -5,7 +5,12 @@ from functools import cache
 from itertools import chain, combinations, permutations
 from . util import timeout, format_rule, rule_is_recursive, prog_is_recursive, prog_has_invention, calc_prog_size, format_literal, Constraint, mdl_score, suppress_stdout_stderr, get_raw_prog, Literal, remap_variables, format_prog
 from . tester import Tester
-from . sql_tester import SQLTester
+try:
+    from . sql_tester import SQLTester
+    print("DEBUG: SQLTester imported successfully")
+except ImportError as e:
+    print(f"DEBUG: Failed to import SQLTester: {e}")
+    SQLTester = None
 from . bkcons import deduce_bk_cons, deduce_recalls, deduce_type_cons, deduce_non_singletons
 from . combine import Combiner
 
@@ -1622,8 +1627,10 @@ def learn_solution(settings):
 
     with settings.stats.duration('load data'):
         if settings.use_sql:
+            print("DEBUG: Instantiating SQLTester")
             tester = SQLTester(settings)
         else:
+            print("DEBUG: Instantiating Tester (Prolog)")
             tester = Tester(settings)
 
     bkcons = get_bk_cons(settings, tester)
