@@ -1625,6 +1625,14 @@ def learn_solution(settings):
     bkcons = get_bk_cons(settings, tester)
     time_so_far = time.time()-t1
     timeout(settings, popper, (settings, tester, bkcons), timeout_duration=int(settings.timeout-time_so_far),)
+
+    if settings.solution is not None and hasattr(tester, 'validate_sql_prog'):
+        validation = tester.validate_sql_prog(settings.solution)
+        if validation is not None:
+            settings.logger.info(f'SQL backend validation: pos={len(validation["pos_ids"])}, neg={len(validation["neg_ids"])}')
+        else:
+            settings.logger.info('SQL backend validation skipped for this solution (unsupported or recursive).')
+
     return settings.solution, settings.best_prog_score, settings.stats
 
 def generalisations(prog, allow_headless=True, recursive=False):

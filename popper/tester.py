@@ -4,6 +4,7 @@ import pkg_resources
 from janus_swi import query_once, consult
 from functools import cache
 from contextlib import contextmanager
+from .sql_backend import SQLTester
 from . util import order_prog, prog_is_recursive, rule_is_recursive, calc_rule_size, calc_prog_size, prog_hash, format_rule, format_literal, Literal
 from bitarray import bitarray, frozenbitarray
 from bitarray.util import ones
@@ -61,11 +62,46 @@ class Tester():
         self.cached_pos_covered = {}
         self.cached_inconsistent = {}
 
+        try:
+            self.sql_tester = SQLTester(settings)
+        except Exception as e:
+            self.sql_tester = None
+            settings.logger.debug(f'SQL backend disabled: {e}')
+
         if self.settings.recursion_enabled:
             query_once(f'assert(timeout({self.settings.eval_timeout})), fail')
 
     def janus_clear_cache(self):
         return query_once('retractall(janus:py_call_cache(_String,_Input,_TV,_M,_Goal,_Dict,_Truth,_OutVars))')
+
+    def _sql_prog_all(self, prog):
+        if self.sql_tester is None:
+            return None
+        try:
+            return self.sql_tester.test_prog_all(prog)
+        except Exception as e:
+            self.settings.logger.debug(f'SQL evaluation failed: {e}')
+            return None
+
+    def _sql_prog_pos(self, prog):
+        if self.sql_tester is None:
+            return None
+        try:
+            return self.sql_tester.test_prog_pos(prog)
+        except Exception as e:
+            self.settings.logger.debug(f'SQL evaluation failed: {e}')
+            return None
+
+    def validate_sql_prog(self, prog):
+        if self.sql_tester is None:
+            return None
+        if self.settings.recursion_enabled or self.settings.pi_enabled:
+            return None
+        result = self._sql_prog_all(prog)
+        if result is None:
+            return None
+        pos_ids, neg_ids = result
+        return {'pos_ids': pos_ids, 'neg_ids': neg_ids}
 
     def parse_single_rule(self, prog):
         rule = next(iter(prog))

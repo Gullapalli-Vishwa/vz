@@ -100,6 +100,10 @@ def load_kbpath(kbpath):
         return full_filename.replace('\\', '\\\\') if os.name == 'nt' else full_filename
     return fix_path("bk.pl"), fix_path("exs.pl"), fix_path("bias.pl")
 
+def duckdb_path(kbpath, filename):
+    full_filename = os.path.join(kbpath, filename)
+    return full_filename.replace('\\', '\\\\') if os.name == 'nt' else full_filename
+
 class Stats:
     def __init__(self, info = False, debug = False):
         self.exec_start = perf_counter()
@@ -228,6 +232,8 @@ class Settings:
             args = parse_args()
             self.bk_file, self.ex_file, self.bias_file = load_kbpath(args.kbpath)
             self.path = args.kbpath
+            self.sql_bk_db = duckdb_path(args.kbpath, 'bk.duckdb')
+            self.sql_exs_db = duckdb_path(args.kbpath, 'exs.duckdb')
             quiet = args.quiet
             debug = args.debug
             show_stats = args.stats
@@ -252,10 +258,16 @@ class Settings:
         else:
             if kbpath:
                 self.bk_file, self.ex_file, self.bias_file = load_kbpath(kbpath)
+                self.path = kbpath
+                self.sql_bk_db = duckdb_path(kbpath, 'bk.duckdb')
+                self.sql_exs_db = duckdb_path(kbpath, 'exs.duckdb')
             else:
                 self.ex_file = ex_file
                 self.bk_file = bk_file
                 self.bias_file = bias_file
+                self.path = os.path.dirname(ex_file or bk_file or '')
+                self.sql_bk_db = duckdb_path(self.path, 'bk.duckdb') if self.path else None
+                self.sql_exs_db = duckdb_path(self.path, 'exs.duckdb') if self.path else None
 
         # self.tmp_cache = set()
         self.logger = logging.getLogger("popper")
