@@ -65,6 +65,8 @@ def parse_args():
     parser.add_argument('--prolog', dest='prolog', default=False, action='store_true', help='Run Prolog-only search')
     parser.add_argument('--sql', dest='sql', default=False, action='store_true', help='Run SQL-only search')
     parser.add_argument('--both', dest='both', default=False, action='store_true', help='Run both Prolog and SQL (separately)')
+    parser.add_argument('--sql-optimize', default=True, action='store_true', dest='sql_optimize', help='Enable SQL query optimization (default: True)')
+    parser.add_argument('--no-sql-optimize', dest='sql_optimize', action='store_false', help='Disable SQL query optimization')
     # parser.add_argument('--datalog', default=False, action='store_true', help='EXPERIMENTAL FEATURE: use recall to order literals in rules')
     # parser.add_argument('--no-bias', default=False, action='store_true', help='EXPERIMENTAL FEATURE: do not use language bias')
     # parser.add_argument('--order-space', default=False, action='store_true', help='EXPERIMENTAL FEATURE: search space ordered by size')
@@ -229,7 +231,7 @@ def flatten(xs):
     return [item for sublist in xs for item in sublist]
 
 class Settings:
-    def __init__(self, cmd_line=False, info=True, debug=False, show_stats=True, max_literals=MAX_LITERALS, timeout=TIMEOUT, quiet=False, eval_timeout=EVAL_TIMEOUT, max_examples=MAX_EXAMPLES, max_body=None, max_rules=None, max_vars=None, functional_test=False, kbpath=False, ex_file=False, bk_file=False, bias_file=False, showcons=False, no_bias=False, order_space=False, noisy=False, batch_size=BATCH_SIZE, solver='rc2', anytime_solver=None, anytime_timeout=ANYTIME_TIMEOUT):
+    def __init__(self, cmd_line=False, info=True, debug=False, show_stats=True, max_literals=MAX_LITERALS, timeout=TIMEOUT, quiet=False, eval_timeout=EVAL_TIMEOUT, max_examples=MAX_EXAMPLES, max_body=None, max_rules=None, max_vars=None, functional_test=False, kbpath=False, ex_file=False, bk_file=False, bias_file=False, showcons=False, no_bias=False, order_space=False, noisy=False, batch_size=BATCH_SIZE, solver='rc2', anytime_solver=None, anytime_timeout=ANYTIME_TIMEOUT, sql_optimize=True):
 
         if cmd_line:
             args = parse_args()
@@ -258,6 +260,7 @@ class Settings:
             solver = args.solver
             anytime_solver = args.anytime_solver
             anytime_timeout = args.anytime_timeout
+            sql_optimize = args.sql_optimize
             # user requested run mode flags
             self.user_mode = None
             if getattr(args, 'prolog', False):
@@ -337,6 +340,7 @@ class Settings:
         self.solver = solver
         self.anytime_solver = anytime_solver
         self.anytime_timeout = anytime_timeout
+        self.sql_optimize = sql_optimize
         self.bkcons_timeout = BKCONS_TIMEOUT
 
         self.recall = {}

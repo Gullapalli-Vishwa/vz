@@ -188,6 +188,184 @@ def _program_is_supported(prog, table_names):
     return all(_rule_is_supported(rule, table_names) for rule in prog)
 
 
+def _parse_explain_output(explain_text):
+    """Parse EXPLAIN output and return detected SEQ_SCAN tables."""
+    seq_scan_tables = set()
+    for line in explain_text.split('\n'):
+        line = line.strip()
+        if 'SEQ_SCAN' in line:
+            # Extract table name from SEQ_SCAN line
+            # Format usually: SEQ_SCAN(relation:"table_name")
+            match = re.search(r'relation:\s*"?([^")\s]+)"?', line)
+            if match:
+                seq_scan_tables.add(match.group(1))
+    return seq_scan_tables
+
+
+def _extract_join_columns(sql):
+    """Extract join column pairs from SQL ON clauses."""
+    joins = []
+    # Find all JOIN ... ON clauses
+    pattern = r'JOIN\s+(?:(?:bk|main)\.)?"([^"]+)"\s+AS\s+(\w+)\s+ON\s+([^J]+?)(?=JOIN|$)'
+    matches = re.findall(pattern, sql, re.IGNORECASE)
+    for table_name, alias, on_clause in matches:
+        # Parse ON clause to find column references
+        # Example: "b0.arg0 = h.arg0 AND b0.arg1 = h.arg1"
+        col_pairs = []
+        on_conditions = re.findall(r'(\w+)\.arg(\d+)', on_clause)
+        if on_conditions:
+            # Extract unique column indices for this table alias
+            cols_for_alias = set()
+            for alias_ref, col_idx in on_conditions:
+                if alias_ref == alias:
+                    cols_for_alias.add(int(col_idx))
+            col_pairs.extend(sorted(cols_for_alias))
+        joins.append((table_name, col_pairs))
+    return joins
+
+
+def _find_duplicate_tables(sql):
+    """Find tables that appear more than once in the SQL."""
+    # Find all table references in FROM and JOIN clauses
+    pattern = r'FROM\s+(?:(?:bk|main)\.)?"([^"]+)"\s+AS\s+(\w+)|JOIN\s+(?:(?:bk|main)\.)?"([^"]+)"\s+AS\s+(\w+)'
+    matches = re.findall(pattern, sql)
+    
+    table_counts = {}
+    table_aliases = {}
+    
+    for match in matches:
+        if match[0]:  # FROM clause
+            table_name = match[0]
+            alias = match[1]
+        else:  # JOIN clause
+            table_name = match[2]
+            alias = match[3]
+        
+        table_counts[table_name] = table_counts.get(table_name, 0) + 1
+        if table_name not in table_aliases:
+            table_aliases[table_name] = []
+        table_aliases[table_name].append(alias)
+    
+    # Return tables that appear more than once
+    duplicates = {t: aliases for t, aliases in table_aliases.items() if table_counts[t] > 1}
+    return duplicates
+
+
+def _build_cte_rewrite(sql):
+    """Rewrite SQL with duplicate table joins as CTEs."""
+    duplicates = _find_duplicate_tables(sql)
+    
+    if not duplicates:
+        return sql
+    
+    # Extract header table and build the CTE list
+    from_match = re.search(r'FROM\s+(?:(?:bk|main)\.)?"([^"]+)"\s+AS\s+(\w+)', sql)
+    if not from_match:
+        return sql
+    
+    cte_list = []
+    
+    # For each duplicate table, create a CTE
+    for table_name, aliases in duplicates.items():
+        if len(aliases) > 1:
+            # Extract full table reference
+            table_ref = _table_ref(table_name)
+            cte_name = f'cte_{table_name}'
+            cte_list.append(f'{cte_name} AS (SELECT * FROM {table_ref})')
+    
+    if not cte_list:
+        return sql
+    
+    # Replace table references in the original SQL with CTE references
+    result_sql = sql
+    for table_name in duplicates:
+        if len(duplicates[table_name]) > 1:
+            cte_name = f'cte_{table_name}'
+            table_ref = _table_ref(table_name)
+            # Replace all occurrences of the full table reference with the CTE reference
+            result_sql = result_sql.replace(table_ref, cte_name)
+    
+    # Prepend WITH clause
+    with_clause = 'WITH ' + ', '.join(cte_list) + '\n'
+    result_sql = with_clause + result_sql
+    
+    return result_sql
+
+
+def _optimize_sql(conn, sql, table_stats):
+    """
+    Optimize SQL query by:
+    1. Detecting sequential scans on large tables and creating indexes
+    2. Rewriting multi-JOINs with duplicate tables as CTEs
+    
+    Args:
+        conn: DuckDB connection
+        sql: SQL query string
+        table_stats: Dict of {table_name: row_count}
+    
+    Returns:
+        Optimized SQL string
+    """
+    if not sql:
+        return sql
+    
+    if table_stats is None:
+        return sql
+    
+    # Skip optimization for queries without JOINs (simple queries on small data)
+    if 'JOIN' not in sql.upper():
+        return sql
+    
+    optimized_sql = sql
+    
+    # Check if query involves large tables that would benefit from optimization
+    # Extract table names from the query
+    table_refs = re.findall(r'(?:FROM|JOIN)\s+(?:(?:bk|main)\.)?"([^"]+)"', sql)
+    has_large_table = any(table_stats.get(t, 0) > 5000 for t in table_refs)
+    
+    # Only run expensive EXPLAIN for queries with large tables
+    if has_large_table:
+        try:
+            # Run EXPLAIN to detect sequential scans
+            explain_result = conn.execute(f'EXPLAIN {sql}').fetchall()
+            explain_text = '\n'.join(str(row[0]) for row in explain_result)
+            
+            seq_scan_tables = _parse_explain_output(explain_text)
+            
+            # For each table with sequential scan and > 1000 rows, create indexes
+            for table_name in seq_scan_tables:
+                row_count = table_stats.get(table_name, 0)
+                if row_count > 1000:
+                    # Extract join columns for this table
+                    join_cols = _extract_join_columns(sql)
+                    for t_name, cols in join_cols:
+                        if t_name == table_name and cols:
+                            # Create index on the join columns
+                            col_str = ', '.join(f'arg{col}' for col in cols)
+                            index_name = f'idx_{table_name}_{"_".join(str(c) for c in cols)}'
+                            index_name = index_name[:63]  # DuckDB has a 64-char identifier limit
+                            try:
+                                table_ref = _table_ref(table_name)
+                                conn.execute(f'CREATE INDEX IF NOT EXISTS {index_name} ON {table_ref} ({col_str})')
+                            except Exception:
+                                # Index creation might fail - continue anyway
+                                pass
+        except Exception:
+            # If EXPLAIN fails, continue with original SQL
+            pass
+    
+    # Try to rewrite with CTEs for duplicate table references only for complex queries
+    # (queries with 3+ joins where the same table appears multiple times)
+    if sql.upper().count('JOIN') >= 2:
+        try:
+            optimized_sql = _build_cte_rewrite(optimized_sql)
+        except Exception:
+            # If CTE rewrite fails, keep the original
+            pass
+    
+    return optimized_sql
+
+
 def _build_sql_for_rule(rule, example_kind='pos'):
     head, body = rule
     head_table = f'{example_kind}_{head.predicate}'
@@ -232,6 +410,28 @@ class SQLTester:
         if self.bk_db and os.path.exists(self.bk_db):
             self.conn.execute(f"ATTACH '{self.bk_db}' AS bk")
         self.table_names = _get_table_names(self.conn, 'main') | _get_table_names(self.conn, 'bk')
+        
+        # Compute table statistics for query optimization
+        self.table_stats = self._compute_table_stats()
+
+    def _compute_table_stats(self):
+        """Compute row counts for all tables."""
+        table_stats = {}
+        for table_name in self.table_names:
+            try:
+                # Determine which schema the table is in
+                if table_name.startswith('bk_'):
+                    schema = 'bk'
+                else:
+                    schema = 'main'
+                # Count rows
+                result = self.conn.execute(f"SELECT COUNT(*) FROM {schema}.\"{table_name}\"").fetchone()
+                if result:
+                    table_stats[table_name] = result[0]
+            except Exception:
+                # If counting fails, assume small table
+                table_stats[table_name] = 0
+        return table_stats
 
     def _supported(self, prog):
         # record whether SQL supports this program
@@ -248,13 +448,18 @@ class SQLTester:
 
     def _execute_ids(self, query):
         try:
+            # Apply optimization if enabled
+            optimized_query = query
+            if self.settings.sql_optimize:
+                optimized_query = _optimize_sql(self.conn, query, self.table_stats)
+            
             # time individual DuckDB queries
             try:
                 with self.settings.sql_stats.duration('Sql_Query'):
-                    rows = self.conn.execute(query).fetchall()
+                    rows = self.conn.execute(optimized_query).fetchall()
             except Exception:
                 # if stats missing, still execute
-                rows = self.conn.execute(query).fetchall()
+                rows = self.conn.execute(optimized_query).fetchall()
         except Exception:
             return None
         return sorted(set(row[0] for row in rows))
