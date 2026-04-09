@@ -62,6 +62,9 @@ def parse_args():
     parser.add_argument('--anytime-timeout', type=int, default=ANYTIME_TIMEOUT, help=f'Maximum timeout (seconds) for each anytime MaxSAT call (default: {ANYTIME_TIMEOUT})')
     parser.add_argument('--batch-size', type=int, default=BATCH_SIZE, help=f'Combine batch size (default: {BATCH_SIZE})')
     parser.add_argument('--functional-test', default=False, action='store_true', help='Run functional test')
+    parser.add_argument('--prolog', dest='prolog', default=False, action='store_true', help='Run Prolog-only search')
+    parser.add_argument('--sql', dest='sql', default=False, action='store_true', help='Run SQL-only search')
+    parser.add_argument('--both', dest='both', default=False, action='store_true', help='Run both Prolog and SQL (separately)')
     # parser.add_argument('--datalog', default=False, action='store_true', help='EXPERIMENTAL FEATURE: use recall to order literals in rules')
     # parser.add_argument('--no-bias', default=False, action='store_true', help='EXPERIMENTAL FEATURE: do not use language bias')
     # parser.add_argument('--order-space', default=False, action='store_true', help='EXPERIMENTAL FEATURE: search space ordered by size')
@@ -255,6 +258,14 @@ class Settings:
             solver = args.solver
             anytime_solver = args.anytime_solver
             anytime_timeout = args.anytime_timeout
+            # user requested run mode flags
+            self.user_mode = None
+            if getattr(args, 'prolog', False):
+                self.user_mode = 'prolog'
+            elif getattr(args, 'sql', False):
+                self.user_mode = 'sql'
+            elif getattr(args, 'both', False):
+                self.user_mode = 'both'
         else:
             if kbpath:
                 self.bk_file, self.ex_file, self.bias_file = load_kbpath(kbpath)
@@ -301,6 +312,9 @@ class Settings:
         self.debug = debug
         self.stats = Stats(info=info, debug=debug)
         self.stats.logger = self.logger
+        # Separate Stats object for SQL backend timings (always present)
+        self.sql_stats = Stats(info=info, debug=debug)
+        self.sql_stats.logger = self.logger
         self.show_stats = show_stats
         self.showcons = showcons
         self.max_literals = max_literals

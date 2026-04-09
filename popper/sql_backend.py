@@ -234,46 +234,93 @@ class SQLTester:
         self.table_names = _get_table_names(self.conn, 'main') | _get_table_names(self.conn, 'bk')
 
     def _supported(self, prog):
-        if self.settings.recursion_enabled or self.settings.pi_enabled:
-            return False
-        return _program_is_supported(prog, self.table_names)
+        # record whether SQL supports this program
+        try:
+            with self.settings.sql_stats.duration('Sql_Supported_Check'):
+                if self.settings.recursion_enabled or self.settings.pi_enabled:
+                    return False
+                return _program_is_supported(prog, self.table_names)
+        except Exception:
+            # if stats object missing or fails, fallback to default behaviour
+            if self.settings.recursion_enabled or self.settings.pi_enabled:
+                return False
+            return _program_is_supported(prog, self.table_names)
 
     def _execute_ids(self, query):
         try:
-            rows = self.conn.execute(query).fetchall()
+            # time individual DuckDB queries
+            try:
+                with self.settings.sql_stats.duration('Sql_Query'):
+                    rows = self.conn.execute(query).fetchall()
+            except Exception:
+                # if stats missing, still execute
+                rows = self.conn.execute(query).fetchall()
         except Exception:
             return None
         return sorted(set(row[0] for row in rows))
 
     def test_prog_all(self, prog):
-        if not self._supported(prog):
-            return None
-        all_pos = set()
-        all_neg = set()
-        for rule in prog:
-            pos_query = _build_sql_for_rule(rule, 'pos')
-            pos_ids = self._execute_ids(pos_query)
-            if pos_ids is None:
+        try:
+            with self.settings.sql_stats.duration('Sql_Test_Prog_All'):
+                if not self._supported(prog):
+                    return None
+                all_pos = set()
+                all_neg = set()
+                for rule in prog:
+                    pos_query = _build_sql_for_rule(rule, 'pos')
+                    pos_ids = self._execute_ids(pos_query)
+                    if pos_ids is None:
+                        return None
+                    all_pos.update(pos_ids)
+                    neg_query = _build_sql_for_rule(rule, 'neg')
+                    neg_ids = self._execute_ids(neg_query)
+                    if neg_ids is None:
+                        return None
+                    all_neg.update(neg_ids)
+                return sorted(all_pos), sorted(all_neg)
+        except Exception:
+            # fallback without timing if stats unavailable
+            if not self._supported(prog):
                 return None
-            all_pos.update(pos_ids)
-            neg_query = _build_sql_for_rule(rule, 'neg')
-            neg_ids = self._execute_ids(neg_query)
-            if neg_ids is None:
-                return None
-            all_neg.update(neg_ids)
-        return sorted(all_pos), sorted(all_neg)
+            all_pos = set()
+            all_neg = set()
+            for rule in prog:
+                pos_query = _build_sql_for_rule(rule, 'pos')
+                pos_ids = self._execute_ids(pos_query)
+                if pos_ids is None:
+                    return None
+                all_pos.update(pos_ids)
+                neg_query = _build_sql_for_rule(rule, 'neg')
+                neg_ids = self._execute_ids(neg_query)
+                if neg_ids is None:
+                    return None
+                all_neg.update(neg_ids)
+            return sorted(all_pos), sorted(all_neg)
 
     def test_prog_pos(self, prog):
-        if not self._supported(prog):
-            return None
-        all_pos = set()
-        for rule in prog:
-            pos_query = _build_sql_for_rule(rule, 'pos')
-            pos_ids = self._execute_ids(pos_query)
-            if pos_ids is None:
+        try:
+            with self.settings.sql_stats.duration('Sql_Test_Prog_Pos'):
+                if not self._supported(prog):
+                    return None
+                all_pos = set()
+                for rule in prog:
+                    pos_query = _build_sql_for_rule(rule, 'pos')
+                    pos_ids = self._execute_ids(pos_query)
+                    if pos_ids is None:
+                        return None
+                    all_pos.update(pos_ids)
+                return sorted(all_pos)
+        except Exception:
+            if not self._supported(prog):
                 return None
-            all_pos.update(pos_ids)
-        return sorted(all_pos)
+            all_pos = set()
+            for rule in prog:
+                pos_query = _build_sql_for_rule(rule, 'pos')
+                pos_ids = self._execute_ids(pos_query)
+                if pos_ids is None:
+                    return None
+                all_pos.update(pos_ids)
+            return sorted(all_pos)
 
     def is_sat(self, prog):
         if not self._supported(prog):

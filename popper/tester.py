@@ -62,11 +62,16 @@ class Tester():
         self.cached_pos_covered = {}
         self.cached_inconsistent = {}
 
-        try:
-            self.sql_tester = SQLTester(settings)
-        except Exception as e:
+        # Instantiate SQL tester only when running SQL evaluations (avoid unnecessary DB setup for Prolog-only runs)
+        run_mode = getattr(settings, 'run_mode', None) or getattr(settings, 'user_mode', None)
+        if run_mode == 'sql':
+            try:
+                self.sql_tester = SQLTester(settings)
+            except Exception as e:
+                self.sql_tester = None
+                settings.logger.debug(f'SQL backend disabled: {e}')
+        else:
             self.sql_tester = None
-            settings.logger.debug(f'SQL backend disabled: {e}')
 
         if self.settings.recursion_enabled:
             query_once(f'assert(timeout({self.settings.eval_timeout})), fail')
@@ -91,6 +96,28 @@ class Tester():
         except Exception as e:
             self.settings.logger.debug(f'SQL evaluation failed: {e}')
             return None
+
+    def _ids_to_bitarrays(self, pos_ids, neg_ids=None):
+        # Convert lists of integer ids to frozen bitarrays matching example counts
+        pos_bits = bitarray(self.num_pos)
+        pos_bits.setall(0)
+        if pos_ids:
+            for i in pos_ids:
+                if 0 <= i < self.num_pos:
+                    pos_bits[i] = 1
+        pos_frozen = frozenbitarray(pos_bits)
+
+        if neg_ids is None:
+            neg_frozen = None
+        else:
+            neg_bits = bitarray(self.num_neg)
+            neg_bits.setall(0)
+            for i in neg_ids:
+                if 0 <= i < self.num_neg:
+                    neg_bits[i] = 1
+            neg_frozen = frozenbitarray(neg_bits)
+
+        return pos_frozen, neg_frozen
 
     def validate_sql_prog(self, prog):
         if self.sql_tester is None:
@@ -148,6 +175,35 @@ class Tester():
 
 
     def test_prog(self, prog):
+        run_mode = getattr(self.settings, 'run_mode', None) or getattr(self.settings, 'user_mode', None)
+
+        # If running in SQL-only mode, evaluate using the SQL backend (no Prolog fallback)
+        if run_mode == 'sql':
+            if self.sql_tester is None:
+                # SQL unavailable: treat as no coverage
+                pos_bits = frozenbitarray(bitarray(self.num_pos))
+                pos_bits.setall(0)
+                inconsistent = False
+                return pos_bits, inconsistent
+            # prefer testing all when negatives exist
+            if self.num_neg > 0:
+                res = self._sql_prog_all(prog)
+                if res is None:
+                    pos_ids, neg_ids = [], []
+                else:
+                    pos_ids, neg_ids = res
+                pos_bits, neg_bits = self._ids_to_bitarrays(pos_ids, neg_ids)
+                inconsistent = False
+                if neg_bits is not None and neg_bits.any():
+                    inconsistent = True
+                return pos_bits, inconsistent
+            else:
+                pos_ids = self._sql_prog_pos(prog)
+                if pos_ids is None:
+                    pos_ids = []
+                pos_bits, _ = self._ids_to_bitarrays(pos_ids, None)
+                inconsistent = False
+                return pos_bits, inconsistent
 
         if self.settings.recursion_enabled or self.settings.pi_enabled:
 
@@ -193,6 +249,22 @@ class Tester():
         return pos_covered, inconsistent
 
     def test_prog_all(self, prog):
+        # If running in SQL-only mode, evaluate using SQL backend
+        run_mode = getattr(self.settings, 'run_mode', None) or getattr(self.settings, 'user_mode', None)
+        if run_mode == 'sql':
+            if self.sql_tester is None:
+                pos_frozen = frozenbitarray(bitarray(self.num_pos))
+                pos_frozen.setall(0)
+                neg_frozen = frozenbitarray(bitarray(self.num_neg))
+                neg_frozen.setall(0)
+                return pos_frozen, neg_frozen
+            res = self._sql_prog_all(prog)
+            if res is None:
+                pos_ids, neg_ids = [], []
+            else:
+                pos_ids, neg_ids = res
+            pos_frozen, neg_frozen = self._ids_to_bitarrays(pos_ids, neg_ids)
+            return pos_frozen, neg_frozen
 
         if len(prog) == 1:
             atom_str, body_str = self.parse_single_rule(prog)
@@ -247,6 +319,18 @@ class Tester():
 
 
     def test_prog_pos(self, prog):
+        # If running in SQL-only mode, evaluate using SQL backend
+        run_mode = getattr(self.settings, 'run_mode', None) or getattr(self.settings, 'user_mode', None)
+        if run_mode == 'sql':
+            if self.sql_tester is None:
+                pos_frozen = frozenbitarray(bitarray(self.num_pos))
+                pos_frozen.setall(0)
+                return pos_frozen
+            pos_ids = self._sql_prog_pos(prog)
+            if pos_ids is None:
+                pos_ids = []
+            pos_frozen, _ = self._ids_to_bitarrays(pos_ids, None)
+            return pos_frozen
 
         if len(prog) == 1:
             atom_str, body_str = self.parse_single_rule(prog)
