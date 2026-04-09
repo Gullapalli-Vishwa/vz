@@ -66,6 +66,8 @@ def parse_args():
     # parser.add_argument('--no-bias', default=False, action='store_true', help='EXPERIMENTAL FEATURE: do not use language bias')
     # parser.add_argument('--order-space', default=False, action='store_true', help='EXPERIMENTAL FEATURE: search space ordered by size')
 
+    parser.add_argument('--sql', default=False, action='store_true', help='Use SQL (DuckDB) tester instead of Prolog')
+    parser.add_argument('--both', default=False, action='store_true', help='Run both Prolog and SQL backends and print stats for both')
     return parser.parse_args()
 
 def timeout(settings, func, args=(), kwargs={}, timeout_duration=1):
@@ -249,6 +251,7 @@ class Settings:
             solver = args.solver
             anytime_solver = args.anytime_solver
             anytime_timeout = args.anytime_timeout
+            self.use_sql = args.sql
         else:
             if kbpath:
                 self.bk_file, self.ex_file, self.bias_file = load_kbpath(kbpath)
@@ -302,6 +305,7 @@ class Settings:
         self.no_bias = no_bias
         self.order_space = order_space
         self.noisy = noisy
+        self.use_sql = False
 
         if noisy:
             self.batch_size = 20000
